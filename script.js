@@ -3722,7 +3722,12 @@
           return reg.pushManager.getSubscription().then(function (old) {
             return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
           });
-        }).then(function (sub) { return saveSubscription(sub).then(function () { return sub; }); });
+        }).then(function (sub) {
+          // Sunucuya kaydedilemezse telefondaki aboneliği de geri al: durum yanlışlıkla 'Açık' görünmesin
+          return saveSubscription(sub).then(function () { return sub; }, function (err) {
+            return sub.unsubscribe().catch(noop).then(function () { throw err; });
+          });
+        });
       })
       .then(function (sub) { if (sub) toast('Bildirimler açıldı', { heart: true, ms: 1800 }); })
       .catch(function (err) { setPushStatus('Bildirimler açılamadı. ' + friendlyError(err)); })
