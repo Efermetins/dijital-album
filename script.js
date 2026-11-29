@@ -3416,6 +3416,7 @@
       authStatus.textContent = '';
       resetAuthForm();
       setAuthState('in');
+      pushSyncOnLogin();
       loadWords();
       refreshMemories()
         .then(function () { return waitForMedia(SPLASH_MAX_MS); })
@@ -3531,7 +3532,7 @@
 
   signOutBtn.addEventListener('click', function () {
     signOutBtn.disabled = true;
-    sb.auth.signOut().then(function () {
+    pushForgetDevice().then(function () { return sb.auth.signOut(); }).then(function () {
       signOutBtn.disabled = false;
       forgetOffline();
       showLogin('Çıkış yaptın. Görüşmek üzere 🤍');
@@ -3624,6 +3625,193 @@
     rows.forEach(function (row) { if (row.media) addToGallery(row.id, row.title, row.media); });
     setTimelineMemories(rows);
     refreshGalleryItems();
+    setTimeout(openPendingMemory, 0);
+  }
+
+  /* =========================================================
+     Bildirimler (web push)
+     - Ayarlar → "Bildirimleri aç": izin (sadece dokunuşla), abonelik, Supabase'e kayıt
+     - iPhone'da yalnızca Ana Ekran'dan açılan uygulamada çalışır (iOS 16.4+)
+     - Bildirime dokununca: ?m=<anı id> ile açılır → o anı gösterilir
+     ========================================================= */
+  var pushStateEl = document.getElementById('pushState');
+  var pushHintEl = document.getElementById('pushHint');
+  var pushActionsEl = document.getElementById('pushActions');
+  var pushToggleBtn = document.getElementById('pushToggle');
+  var pushTestBtn = document.getElementById('pushTest');
+  var pushStatusEl = document.getElementById('pushStatus');
+  var VAPID_KEY = (window.ANI_CONFIG || {}).vapidPublicKey || '';
+  var pushOn = false;
+
+  function isIOS() { return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function isStandaloneApp() {
+    if (window.__appHeight) return window.__appHeight.standalone;
+    return navigator.standalone === true || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  }
+  function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !!VAPID_KEY; }
+
+  function keyBytes(b64) {
+    var s = (b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+    var raw = atob(s), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  function swReady() {
+    return Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise(function (_, reject) { setTimeout(function () { reject(new Error('sw')); }, 8000); })
+    ]);
+  }
+  function currentPushSub() {
+    if (!pushSupported()) return Promise.resolve(null);
+    return swReady().then(function (reg) { return reg.pushManager.getSubscription(); }).catch(function () { return null; });
+  }
+
+  function setPushStatus(text) { if (pushStatusEl) pushStatusEl.textContent = text || ''; }
+
+  function renderPush() {
+    if (!pushStateEl) return Promise.resolve();
+    pushHintEl.hidden = true;
+    pushActionsEl.hidden = true;
+    if (isIOS() && !isStandaloneApp()) {
+      pushStateEl.textContent = 'Kapalı';
+      pushHintEl.textContent = 'Bildirimler için uygulamayı Ana Ekrana ekleyip oradan aç.';
+      pushHintEl.hidden = false;
+      return Promise.resolve();
+    }
+    if (!pushSupported()) {
+      pushStateEl.textContent = 'Kullanılamıyor';
+      pushHintEl.textContent = 'Bu tarayıcı bildirimleri desteklemiyor.';
+      pushHintEl.hidden = false;
+      return Promise.resolve();
+    }
+    if (Notification.permission === 'denied') {
+      pushStateEl.textContent = 'İzin yok';
+      pushHintEl.textContent = 'Bildirim izni kapalı. iPhone\'da Ayarlar → Bildirimler → Dijital Albüm\'den açabilirsin.';
+      pushHintEl.hidden = false;
+      return Promise.resolve();
+    }
+    return currentPushSub().then(function (sub) {
+      pushOn = !!sub && Notification.permission === 'granted';
+      pushStateEl.textContent = pushOn ? 'Açık' : 'Kapalı';
+      pushToggleBtn.textContent = pushOn ? 'Bildirimleri kapat' : 'Bildirimleri aç';
+      pushToggleBtn.classList.toggle('push-btn--ghost', pushOn);
+      pushTestBtn.hidden = !pushOn;
+      pushActionsEl.hidden = false;
+    });
+  }
+
+  function saveSubscription(sub) {
+    var j = sub.toJSON();
+    return sb.rpc('save_push_subscription', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth })
+      .then(function (res) { if (res.error) throw res.error; });
+  }
+
+  function enablePush() {
+    setPushStatus('');
+    if (!requireOnline()) return;
+    pushToggleBtn.disabled = true;
+    // iOS: izin isteği doğrudan dokunuşun içinde başlamalı (önce başka bir bekleme yok)
+    var ask;
+    try { ask = Notification.requestPermission(); } catch (e) { ask = null; }
+    Promise.resolve(ask || new Promise(function (r) { Notification.requestPermission(r); }))
+      .then(function (perm) {
+        if (perm !== 'granted') { setPushStatus(perm === 'denied' ? '' : 'İzin verilmedi.'); return null; }
+        return swReady().then(function (reg) {
+          return reg.pushManager.getSubscription().then(function (old) {
+            return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
+          });
+        }).then(function (sub) { return saveSubscription(sub).then(function () { return sub; }); });
+      })
+      .then(function (sub) { if (sub) toast('Bildirimler açıldı', { heart: true, ms: 1800 }); })
+      .catch(function (err) { setPushStatus('Bildirimler açılamadı. ' + friendlyError(err)); })
+      .then(function () { pushToggleBtn.disabled = false; renderPush(); });
+  }
+
+  function disablePush() {
+    setPushStatus('');
+    pushToggleBtn.disabled = true;
+    pushForgetDevice()
+      .then(function () { toast('Bildirimler kapatıldı', { ms: 1600 }); })
+      .catch(function (err) { setPushStatus(friendlyError(err)); })
+      .then(function () { pushToggleBtn.disabled = false; renderPush(); });
+  }
+
+  // Bu cihazın aboneliğini Supabase'den ve tarayıcıdan sil (kapatırken ve çıkış yaparken)
+  function pushForgetDevice() {
+    return currentPushSub().then(function (sub) {
+      if (!sub) return;
+      var endpoint = sub.endpoint;
+      var server = sb && currentUser
+        ? sb.rpc('delete_push_subscription', { p_endpoint: endpoint }).then(function () {}, function () {})
+        : Promise.resolve();
+      return server.then(function () { return sub.unsubscribe().catch(function () {}); });
+    }).catch(function () {});
+  }
+
+  // Girişte: bu cihazda abonelik ve izin varsa kaydı bu kullanıcıya bağla
+  function pushSyncOnLogin() {
+    if (!pushSupported() || Notification.permission !== 'granted') return;
+    currentPushSub().then(function (sub) { if (sub) saveSubscription(sub).catch(function () {}); });
+  }
+
+  function sendTestPush() {
+    setPushStatus('');
+    if (!requireOnline()) return;
+    pushTestBtn.disabled = true;
+    setPushStatus('Gönderiliyor...');
+    sb.functions.invoke('notify-new-memory', { body: { type: 'test' } })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        var d = res.data || {};
+        setPushStatus(d.sent ? 'Test bildirimi gönderildi. Birkaç saniye içinde gelmeli.' : 'Bu cihaz için kayıtlı abonelik bulunamadı. Bildirimleri kapatıp yeniden aç.');
+      })
+      .catch(function (err) {
+        setPushStatus('Gönderilemedi: bildirim sunucusu (Edge Function) henüz kurulmamış olabilir. ' + (err && err.message ? '(' + err.message + ')' : ''));
+      })
+      .then(function () { pushTestBtn.disabled = false; });
+  }
+
+  if (pushToggleBtn) {
+    pushToggleBtn.addEventListener('click', function () { if (pushOn) disablePush(); else enablePush(); });
+    pushTestBtn.addEventListener('click', sendTestPush);
+    pageShownHooks.push(function (id) { if (id === 'ayarlar') { setPushStatus(''); renderPush(); } });
+    renderPush();
+  }
+
+  /* ---- Bildirime dokununca ilgili anıyı aç ---- */
+  var pendingMemoryId = null;
+  (function () {
+    var m = /[?&]m=([^&#]+)/.exec(location.search);
+    if (!m) return;
+    pendingMemoryId = decodeURIComponent(m[1]);
+    // adresi temizle (yenileyince tekrar açılmasın)
+    try { history.replaceState(history.state, '', location.pathname + (location.hash || '#ani-cetveli')); } catch (e) {}
+  })();
+
+  function openPendingMemory() {
+    if (!pendingMemoryId || !currentUser) return;
+    var li = timelineList.querySelector('.timeline-item[data-memory-id="' + String(pendingMemoryId).replace(/"/g, '') + '"]');
+    if (!li) return;   // henüz yüklenmedi: anılar gelince tekrar denenir
+    pendingMemoryId = null;
+    if (activeDialog) closeDialog(true);
+    if (currentPage !== 'ani-cetveli') goToPage('ani-cetveli');
+    setTimeout(function () {
+      li.scrollIntoView({ block: 'center' });
+      var card = li.querySelector('.timeline-card');
+      if (card) card.click();
+    }, 120);
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      if (!e.data || e.data.type !== 'open-memory' || !e.data.memoryId) return;
+      pendingMemoryId = e.data.memoryId;
+      // yeni anı bu cihazda henüz yoksa önce listeyi yenile
+      if (!timelineList.querySelector('.timeline-item[data-memory-id="' + String(pendingMemoryId).replace(/"/g, '') + '"]') && currentUser) refreshMemories();
+      else openPendingMemory();
+    });
   }
 
   // Sayfa uzun süre açık kaldıysa (imzalı linkler eskidiyse) geri gelince yenile

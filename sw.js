@@ -10,7 +10,7 @@
      eski kabuk önbelleği silinir, güncelleme kullanıcıya ulaşır.
    - Kapsam: sw.js, index.html ile aynı klasörde → GitHub Pages'te /dijital-album/.
    ========================================================= */
-const VERSION = 'a3fd18c4f661';
+const VERSION = '37d313a618d5';
 const DEV = VERSION.indexOf('__') === 0;        // yerel sunucu (npm start): önce ağ
 const SHELL = 'shell-' + (DEV ? 'dev' : VERSION);
 const FONTS = 'fonts-v1';
@@ -107,3 +107,36 @@ function trim(cache) {
     return Promise.all(keys.slice(0, keys.length - MEDIA_MAX).map((k) => cache.delete(k)));
   });
 }
+
+/* ---------- Web push: yeni anı bildirimi ----------
+   Bildirim sade: kilit ekranında anının başlığı / notu / fotoğrafı görünmez.
+   Dokununca uygulama açılır (açıksa öne gelir) ve ilgili anıya gidilir. */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
+  const title = data.title || 'Dijital Albüm';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || 'Yeni bir anı eklendi 💌',
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    tag: data.tag || 'dijital-album',
+    data: { memoryId: data.memoryId || null }
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const memoryId = (event.notification.data && event.notification.data.memoryId) || null;
+  const target = new URL(memoryId ? './?m=' + encodeURIComponent(memoryId) + '#ani-cetveli' : './', self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if (client.url.indexOf(self.registration.scope) === 0) {
+          if (memoryId) client.postMessage({ type: 'open-memory', memoryId: memoryId });
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
+});

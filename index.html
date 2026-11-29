@@ -306,6 +306,24 @@
           <span class="settings-value" id="settingsEmail"></span>
         </div>
       </div>
+
+      <!-- Bildirimler: yeni anı eklenince diğer kişinin telefonuna web push -->
+      <div class="settings-group push-group">
+        <div class="settings-row">
+          <span class="settings-label">Bildirimler</span>
+          <span class="settings-value" id="pushState">Kapalı</span>
+        </div>
+        <div class="push-body">
+          <p class="push-hint" id="pushHint" hidden></p>
+          <div class="push-actions" id="pushActions" hidden>
+            <button type="button" class="push-btn" id="pushToggle">Bildirimleri aç</button>
+            <!-- GEÇİCİ: çalıştığı doğrulanınca kaldırılabilir -->
+            <button type="button" class="push-btn push-btn--ghost" id="pushTest" hidden>Test bildirimi gönder</button>
+          </div>
+          <p class="push-status" id="pushStatus" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
       <button type="button" class="settings-signout" id="signOutBtn">Çıkış Yap</button>
     </div>
   </section>

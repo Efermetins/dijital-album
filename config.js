@@ -1,1 +1,1 @@
-window.ANI_CONFIG = {"supabaseUrl":"https://zfyoxyxmsatxukbnhllq.supabase.co","supabaseAnonKey":"sb_publishable_uToDhuBioTS36DNW1Wj6sg_F6AFECdW"};
+window.ANI_CONFIG = {"supabaseUrl":"https://zfyoxyxmsatxukbnhllq.supabase.co","supabaseAnonKey":"sb_publishable_uToDhuBioTS36DNW1Wj6sg_F6AFECdW","vapidPublicKey":"BCf5d3NAtpHH9DYRujUEyhOUojAg6KcNkPO5l-He-_Wkl8-6RyidANTQM4xfWYri8hBk2849mlIJJXgOSdErdck"};
