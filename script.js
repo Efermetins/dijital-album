@@ -3663,9 +3663,20 @@
       new Promise(function (_, reject) { setTimeout(function () { reject(new Error('sw')); }, 8000); })
     ]);
   }
+  // Abonelik hangi VAPID anahtarıyla yapıldı (anahtar yenilenince eski abonelikler geçersiz)
+  var PUSH_KEY_MARK = 'dijital-album:push-key';
+  function markPushKey(on) { try { if (on) localStorage.setItem(PUSH_KEY_MARK, VAPID_KEY); else localStorage.removeItem(PUSH_KEY_MARK); } catch (e) {} }
+  function pushKeyCurrent() { try { return localStorage.getItem(PUSH_KEY_MARK) === VAPID_KEY; } catch (e) { return false; } }
+
   function currentPushSub() {
     if (!pushSupported()) return Promise.resolve(null);
-    return swReady().then(function (reg) { return reg.pushManager.getSubscription(); }).catch(function () { return null; });
+    return swReady().then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      if (sub && !pushKeyCurrent()) {
+        // eski anahtarla yapılmış: telefondan sil, kullanıcı bildirimleri yeniden açınca yenisi oluşur
+        return sub.unsubscribe().catch(noop).then(function () { markPushKey(false); return null; });
+      }
+      return sub;
+    }).catch(function () { return null; });
   }
 
   function setPushStatus(text) { if (pushStatusEl) pushStatusEl.textContent = text || ''; }
@@ -3720,11 +3731,13 @@
         if (perm !== 'granted') { setPushStatus(perm === 'denied' ? '' : 'İzin verilmedi.'); return null; }
         return swReady().then(function (reg) {
           return reg.pushManager.getSubscription().then(function (old) {
-            return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) });
+            var fresh = function () { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_KEY) }); };
+            if (old && pushKeyCurrent()) return old;
+            return old ? old.unsubscribe().catch(noop).then(fresh) : fresh();
           });
         }).then(function (sub) {
           // Sunucuya kaydedilemezse telefondaki aboneliği de geri al: durum yanlışlıkla 'Açık' görünmesin
-          return saveSubscription(sub).then(function () { return sub; }, function (err) {
+          return saveSubscription(sub).then(function () { markPushKey(true); return sub; }, function (err) {
             return sub.unsubscribe().catch(noop).then(function () { throw err; });
           });
         });
@@ -3751,7 +3764,7 @@
       var server = sb && currentUser
         ? sb.rpc('delete_push_subscription', { p_endpoint: endpoint }).then(function () {}, function () {})
         : Promise.resolve();
-      return server.then(function () { return sub.unsubscribe().catch(function () {}); });
+      return server.then(function () { markPushKey(false); return sub.unsubscribe().catch(function () {}); });
     }).catch(function () {});
   }
 
